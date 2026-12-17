@@ -2,13 +2,13 @@ import type { Metadata } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Movie Journal',
-  description: 'Every movie tells our story.',
+  title: 'PT Kadhaigal',
+  description: 'Every moment tells our story.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'Movie Journal',
+    title: 'PT Kadhaigal',
   },
   icons: {
     icon: '/icon.png',

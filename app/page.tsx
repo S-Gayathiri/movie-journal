@@ -1,302 +1,363 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { getMovies, addMovie, updateMovie, deleteMovie, Movie } from './actions/movies';
+import { useEffect, useState } from 'react';
+import {
+  addJournalEntry,
+  deleteJournalEntry,
+  getAllJournalEntries,
+  updateJournalEntry,
+} from './actions/journal';
+import { EntryDetail } from './components/EntryDetail';
+import { EntryForm } from './components/EntryForm';
+import { StatsView } from './components/StatsView';
+import {
+  CATEGORY_META,
+  CATEGORY_ORDER,
+  CategoryId,
+  formatHumanDate,
+  getEntrySubtitle,
+  getEntryYear,
+  JournalEntry,
+  JournalEntryInput,
+  JournalStore,
+  sortEntriesNewestFirst,
+} from './types/journal';
+
+const EMPTY_STORE: JournalStore = {
+  movies: [],
+  trips: [],
+  treks: [],
+  cafes: [],
+  boardgames: [],
+};
+
+function matchesSubFilter(entry: JournalEntry, filter: string): boolean {
+  if (filter === 'All') return true;
+  switch (entry.category) {
+    case 'trips':
+      return (entry.scope || 'Local') === filter;
+    case 'treks':
+      return (entry.difficulty || 'Moderate') === filter;
+    case 'cafes':
+      return (entry.placeType || 'Cafe') === filter;
+    case 'boardgames':
+      return (entry.playedStatus || 'Unplayed') === filter;
+    default:
+      return true;
+  }
+}
 
 export default function Home() {
-  const [movies, setMovies] = useState<Movie[]>([]);
-  const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
+  const [store, setStore] = useState<JournalStore>(EMPTY_STORE);
+  const [activeCategory, setActiveCategory] = useState<CategoryId>('movies');
   const [activeTab, setActiveTab] = useState<'timeline' | 'stats'>('timeline');
+  const [subFilter, setSubFilter] = useState<string>('All');
+  const [selectedEntry, setSelectedEntry] = useState<JournalEntry | null>(null);
   const [isAdding, setIsAdding] = useState(false);
-  const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
+  const [editingEntry, setEditingEntry] = useState<JournalEntry | null>(null);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-
-  // Track collapsed years on the timeline (stores collapsed year numbers)
-  const [collapsedYears, setCollapsedYears] = useState<(number | 'Unknown')[]>([]);
-
-  // Expanded year stats accordion state
-  const [expandedYearStats, setExpandedYearStats] = useState<number | 'Unknown' | null>(null);
-
-  // Form states (Add & Edit)
-  const [name, setName] = useState('');
-  const [date, setDate] = useState('');
-  const [theatre, setTheatre] = useState('');
-  const [rating, setRating] = useState('4.9 ⭐');
-  const [memory, setMemory] = useState('');
-
-  const isSpecialDay = true;
+  const [saving, setSaving] = useState(false);
+  const [collapsedYears, setCollapsedYears] = useState<string[]>([]);
 
   useEffect(() => {
-    fetchMovies();
+    fetchAllEntries();
   }, []);
 
-  async function fetchMovies() {
+  async function fetchAllEntries() {
     try {
       setLoading(true);
-      const data = await getMovies();
-      const sorted = data.sort((a, b) => {
-        const timeA = new Date(a.date).getTime();
-        const timeB = new Date(b.date).getTime();
-        if (isNaN(timeA) && isNaN(timeB)) return 0;
-        if (isNaN(timeA)) return 1; // push invalid to bottom
-        if (isNaN(timeB)) return -1;
-        return timeB - timeA;
+      const data = await getAllJournalEntries();
+      setStore({
+        movies: sortEntriesNewestFirst(data.movies),
+        trips: sortEntriesNewestFirst(data.trips),
+        treks: sortEntriesNewestFirst(data.treks),
+        cafes: sortEntriesNewestFirst(data.cafes),
+        boardgames: sortEntriesNewestFirst(data.boardgames),
       });
-      setMovies(sorted);
     } catch (err) {
-      console.error('Error fetching movies:', err);
+      console.error('Error fetching journal entries:', err);
     } finally {
       setLoading(false);
     }
   }
 
-  const formatHumanDate = (dateString: string) => {
-    if (!dateString) return '';
-    if (!dateString.includes('-')) return dateString;
-    const parts = dateString.split('-');
-    if (parts.length === 3) {
-      const year = parts[0];
-      const monthIndex = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      const months = ['January', 'Feb', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-      if (months[monthIndex]) {
-        return `${day} ${months[monthIndex]} ${year}`;
-      }
-    }
-    return dateString;
+  const handleSelectCategory = (category: CategoryId) => {
+    setActiveCategory(category);
+    setSubFilter('All');
+    setSelectedEntry(null);
+    setIsAdding(false);
+    setEditingEntry(null);
   };
 
   const toggleYearCollapse = (year: number | 'Unknown') => {
-    if (collapsedYears.includes(year)) {
-      setCollapsedYears(collapsedYears.filter((y) => y !== year));
-    } else {
-      setCollapsedYears([...collapsedYears, year]);
-    }
+    const key = `${activeCategory}-${year}`;
+    setCollapsedYears((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
   };
 
-  const startEditing = (movie: Movie) => {
-    setEditingMovie(movie);
-    setName(movie.name);
-    setDate(movie.date.includes('-') ? movie.date : '');
-    setTheatre(movie.theatre);
-    setRating(movie.rating);
-    setMemory(movie.memory);
-  };
-
-  const handleDeleteMovie = async (id: number) => {
-    if (!confirm('Are you sure you want to delete this movie memory?')) return;
-
+  const handleAddSubmit = async (data: JournalEntryInput) => {
+    setSaving(true);
     try {
-      const res = await deleteMovie(id);
+      const res = await addJournalEntry(data);
       if (!res.success) throw new Error(res.error);
 
-      setMovies(movies.filter((m) => m.id !== id));
-      setEditingMovie(null);
-      setSelectedMovie(null);
-    } catch (err: any) {
-      alert(`Failed to delete: ${err?.message || 'Unknown error'}`);
-    }
-  };
-
-  const handleUpdateMovie = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingMovie || !name || !date || !theatre) return;
-
-    setUploading(true);
-
-    try {
-      const formattedRating = rating.includes('⭐') ? rating : `${rating} ⭐`;
-      const updatedData = {
-        name,
-        date,
-        theatre,
-        rating: formattedRating,
-        memory,
-      };
-
-      const res = await updateMovie(editingMovie.id, updatedData);
-      if (!res.success) throw new Error(res.error);
-
-      const savedMovie = res.movie as Movie;
-
-      const updatedMovies = movies
-        .map((m) => (m.id === editingMovie.id ? savedMovie : m))
-        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-      setMovies(updatedMovies);
-      setSelectedMovie(savedMovie);
-      setEditingMovie(null);
-    } catch (err: any) {
-      alert(`Failed to update: ${err?.message || 'Unknown error'}`);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleAddMovie = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name || !date || !theatre) return;
-
-    setUploading(true);
-
-    try {
-      const formattedRating = rating.includes('⭐') ? rating : `${rating} ⭐`;
-
-      const newMovieData = {
-        name,
-        date,
-        theatre,
-        rating: formattedRating,
-        memory: memory || "Another magical movie memory together.",
-      };
-
-      const res = await addMovie(newMovieData);
-      if (!res.success) throw new Error(res.error);
-
-      const updated = [...movies, res.movie as Movie].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-      setMovies(updated);
-
+      setStore((prev) => ({
+        ...prev,
+        [data.category]: sortEntriesNewestFirst([...prev[data.category], res.entry]),
+      }));
       setIsAdding(false);
-      setName('');
-      setDate('');
-      setTheatre('');
-      setRating('4.9 ⭐');
-      setMemory('');
-    } catch (err: any) {
-      alert(`Failed: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      alert(`Failed to save: ${message}`);
     } finally {
-      setUploading(false);
+      setSaving(false);
     }
   };
 
-  // Dynamic stats calculations
-  let daysSinceFirst = 0;
-  if (movies.length > 0) {
-    const firstMovieDate = new Date(movies[0].date).getTime();
-    const today = new Date().getTime();
-    const diffTime = Math.abs(today - firstMovieDate);
-    daysSinceFirst = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-  }
+  const handleUpdateSubmit = async (data: JournalEntryInput) => {
+    if (!editingEntry) return;
+    setSaving(true);
+    try {
+      const res = await updateJournalEntry(editingEntry.id, data);
+      if (!res.success) throw new Error(res.error);
 
-  let averageRating = '5.0';
-  if (movies.length > 0) {
-    const sum = movies.reduce((acc, m) => {
-      const num = parseFloat(m.rating);
-      return acc + (isNaN(num) ? 5.0 : num);
-    }, 0);
-    averageRating = (sum / movies.length).toFixed(1);
-  }
+      setStore((prev) => ({
+        ...prev,
+        [data.category]: sortEntriesNewestFirst(
+          prev[data.category].map((item) => (item.id === editingEntry.id ? res.entry : item))
+        ),
+      }));
+      setSelectedEntry(res.entry);
+      setEditingEntry(null);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      alert(`Failed to update: ${message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    const meta = CATEGORY_META[activeCategory];
+    if (!confirm(`Are you sure you want to delete this ${meta.itemNoun}?`)) return;
+
+    try {
+      const res = await deleteJournalEntry(activeCategory, id);
+      if (!res.success) throw new Error(res.error);
+
+      setStore((prev) => ({
+        ...prev,
+        [activeCategory]: prev[activeCategory].filter((item) => item.id !== id),
+      }));
+      setEditingEntry(null);
+      setSelectedEntry(null);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      alert(`Failed to delete: ${message}`);
+    }
+  };
 
   if (loading) {
-    return <main className="min-h-screen bg-[#141414] text-[#F5F2EB] p-6 flex items-center justify-center font-serif tracking-wide animate-fadeIn">Opening our journal...</main>;
+    return (
+      <main className="min-h-screen bg-[#141414] text-[#F5F2EB] p-6 flex items-center justify-center font-serif tracking-wide animate-fadeIn">
+        Opening PT Kadhaigal...
+      </main>
+    );
   }
 
-  const latestMovie = movies.length > 0 ? movies[0] : null;
+  const meta = CATEGORY_META[activeCategory];
+  const categoryEntries = store[activeCategory];
+  const filteredEntries = categoryEntries.filter((entry) => matchesSubFilter(entry, subFilter));
+  const latestEntry = filteredEntries.length > 0 ? filteredEntries[0] : null;
+
+  const years = Array.from(new Set(filteredEntries.map(getEntryYear))).sort((a, b) => {
+    if (a === 'Unknown') return 1;
+    if (b === 'Unknown') return -1;
+    return (b as number) - (a as number);
+  });
 
   return (
     <main className="min-h-screen bg-[#141414] text-[#F5F2EB] p-6 max-w-md mx-auto font-sans antialiased animate-fadeIn pb-12 relative overflow-hidden">
+      <div className="absolute -top-24 -right-24 w-72 h-72 bg-[#E6C687]/5 rounded-full blur-3xl pointer-events-none" />
 
-      {isSpecialDay && (
-        <div className="absolute -top-24 -right-24 w-72 h-72 bg-[#E6C687]/5 rounded-full blur-3xl pointer-events-none"></div>
-      )}
-
-      {!selectedMovie && !isAdding && !editingMovie ? (
-        <div className="space-y-6 relative z-10">
-
-          {isSpecialDay && (
-            <div className="bg-gradient-to-r from-[#1C1C1C] via-[#24201B] to-[#1C1C1C] border border-[#E6C687]/20 px-4 py-3 rounded-[16px] text-center shadow-sm">
-              <p className="text-xs font-serif text-[#E6C687] italic">✨ &ldquo;Every milestone with you is our favorite scene.&rdquo;</p>
-            </div>
-          )}
-
-          {/* Header & Tagline */}
-          <div className="flex justify-between items-center pt-2">
-            <div>
-              <h1 className="text-2xl font-serif font-normal text-[#F5F2EB] tracking-wide">❤️ Movie Journal</h1>
-              <p className="text-xs text-[#A8A59F] mt-1 italic font-serif tracking-wide">Every movie tells our story.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsAdding(true)}
-                className="bg-[#262626] border border-[#383838] hover:bg-[#303030] text-[#F5F2EB] px-4 py-2 rounded-[16px] text-xs font-medium transition-all transform hover:scale-[1.02] shadow-sm cursor-pointer flex items-center gap-1"
-              >
-                + Add Movie
-              </button>
-            </div>
+      {!selectedEntry && !isAdding && !editingEntry ? (
+        <div className="space-y-5 relative z-10">
+          <div className="bg-gradient-to-r from-[#1C1C1C] via-[#24201B] to-[#1C1C1C] border border-[#E6C687]/20 px-4 py-3 rounded-[16px] text-center shadow-sm">
+            <p className="text-xs font-serif text-[#E6C687] italic">
+              ✨ &ldquo;Every milestone with you is our favorite scene.&rdquo;
+            </p>
           </div>
 
-          <div className="border-t border-[#222222] my-4"></div>
+          {/* Header & Tagline */}
+          <div className="flex justify-between items-center pt-1 gap-3">
+            <div>
+              <h1 className="text-2xl font-serif font-normal text-[#F5F2EB] tracking-wide">
+                ❤️ PT Kadhaigal
+              </h1>
+              <p className="text-xs text-[#A8A59F] mt-1 italic font-serif tracking-wide">
+                Every moment tells our story.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsAdding(true)}
+              className="bg-[#262626] border border-[#383838] hover:bg-[#303030] text-[#F5F2EB] px-3.5 py-2 rounded-[16px] text-xs font-medium transition-all transform hover:scale-[1.02] shadow-sm cursor-pointer shrink-0"
+            >
+              {meta.addButtonLabel}
+            </button>
+          </div>
 
-          {/* Navigation Tabs */}
+          {/* Category Pills */}
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+            {CATEGORY_ORDER.map((catId) => {
+              const cat = CATEGORY_META[catId];
+              const isActive = activeCategory === catId;
+              const count = store[catId].length;
+
+              return (
+                <button
+                  key={catId}
+                  type="button"
+                  onClick={() => handleSelectCategory(catId)}
+                  className={`shrink-0 px-3.5 py-2 rounded-[16px] text-xs font-medium border transition-all cursor-pointer flex items-center gap-1.5 ${
+                    isActive
+                      ? 'bg-[#E6C687]/15 border-[#E6C687]/60 text-[#E6C687] shadow-sm'
+                      : 'bg-[#1C1C1C] border-[#2A2A2A] text-[#A8A59F] hover:text-[#F5F2EB] hover:border-[#383838]'
+                  }`}
+                >
+                  <span>{cat.icon}</span>
+                  <span>{cat.shortLabel}</span>
+                  {count > 0 && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                        isActive ? 'bg-[#E6C687]/20 text-[#E6C687]' : 'bg-[#262626] text-[#8A8780]'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-[#222222]" />
+
+          {/* View Tabs */}
           <div className="flex bg-[#1C1C1C] p-1 rounded-[18px] border border-[#2D2D2D]">
             <button
+              type="button"
               onClick={() => setActiveTab('timeline')}
-              className={`flex-1 py-2 text-xs font-medium rounded-[14px] transition-all cursor-pointer ${activeTab === 'timeline' ? 'bg-[#282828] text-[#F5F2EB] shadow-sm' : 'text-[#8A8780] hover:text-[#F5F2EB]'}`}
+              className={`flex-1 py-2 text-xs font-medium rounded-[14px] transition-all cursor-pointer ${
+                activeTab === 'timeline'
+                  ? 'bg-[#282828] text-[#F5F2EB] shadow-sm'
+                  : 'text-[#8A8780] hover:text-[#F5F2EB]'
+              }`}
             >
-              📅 Timeline
+              {meta.tab1Label}
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('stats')}
-              className={`flex-1 py-2 text-xs font-medium rounded-[14px] transition-all cursor-pointer ${activeTab === 'stats' ? 'bg-[#282828] text-[#F5F2EB] shadow-sm' : 'text-[#8A8780] hover:text-[#F5F2EB]'}`}
+              className={`flex-1 py-2 text-xs font-medium rounded-[14px] transition-all cursor-pointer ${
+                activeTab === 'stats'
+                  ? 'bg-[#282828] text-[#F5F2EB] shadow-sm'
+                  : 'text-[#8A8780] hover:text-[#F5F2EB]'
+              }`}
             >
               🏆 Milestones & Stats
             </button>
           </div>
 
           {activeTab === 'timeline' ? (
-            <div className="space-y-6">
+            <div className="space-y-5">
+              {/* Sub-filters for categories that have them */}
+              {meta.subFilters && (
+                <div className="flex flex-wrap gap-1.5">
+                  {meta.subFilters.map((filterOption) => (
+                    <button
+                      key={filterOption}
+                      type="button"
+                      onClick={() => setSubFilter(filterOption)}
+                      className={`px-3 py-1.5 rounded-[12px] text-[11px] font-medium border transition-all cursor-pointer ${
+                        subFilter === filterOption
+                          ? 'bg-[#282828] border-[#E6C687]/40 text-[#E6C687]'
+                          : 'bg-[#181818] border-[#262626] text-[#8A8780] hover:text-[#F5F2EB]'
+                      }`}
+                    >
+                      {filterOption}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Latest Memory Hero Card */}
-              {latestMovie && (
+              {latestEntry && (
                 <div
-                  onClick={() => setSelectedMovie(latestMovie)}
+                  onClick={() => setSelectedEntry(latestEntry)}
                   className="bg-gradient-to-br from-[#1C1C1C]/90 to-[#181818]/90 backdrop-blur-md border border-[#33302A]/80 p-6 rounded-[24px] cursor-pointer hover:border-[#E6C687]/50 hover:shadow-lg transition-all transform hover:scale-[1.02] space-y-4 group"
                 >
                   <div className="flex justify-between items-center">
                     <span className="text-[11px] text-[#D94F4F] font-semibold tracking-wider uppercase flex items-center gap-1 font-sans">
-                      <span>❤️</span> Latest Memory
+                      <span>❤️</span> Latest {meta.shortLabel}
                     </span>
-                    <span className="text-xs text-[#706D66] group-hover:text-[#A8A59F] transition-colors">Open →</span>
+                    <span className="text-xs text-[#706D66] group-hover:text-[#A8A59F] transition-colors">
+                      Open →
+                    </span>
                   </div>
                   <div className="space-y-2">
-                    <p className="text-base font-serif text-[#F5F2EB] italic leading-relaxed">&ldquo;{latestMovie.memory}&rdquo;</p>
-                    <p className="text-xs text-[#E6C687] font-serif font-medium">— {latestMovie.name}</p>
+                    <p className="text-base font-serif text-[#F5F2EB] italic leading-relaxed">
+                      &ldquo;{latestEntry.memory}&rdquo;
+                    </p>
+                    <p className="text-xs text-[#E6C687] font-serif font-medium">
+                      — {latestEntry.name}
+                    </p>
                   </div>
                 </div>
               )}
 
-              {/* Vertical Timeline Grouped by Collapsible Year */}
-              <div className="pt-2 space-y-6">
+              {/* History grouped by collapsible year */}
+              <div className="pt-1 space-y-5">
                 <div className="flex items-center gap-3">
-                  <h2 className="text-base font-serif font-normal text-[#F5F2EB] tracking-wide">Our History</h2>
-                  <div className="h-[1px] bg-[#2A2A2A] flex-1"></div>
+                  <h2 className="text-base font-serif font-normal text-[#F5F2EB] tracking-wide">
+                    Our {meta.label}
+                  </h2>
+                  <div className="h-[1px] bg-[#2A2A2A] flex-1" />
                 </div>
 
-                {Array.from(new Set(movies.map((m) => {
-                  const y = new Date(m.date).getFullYear();
-                  return isNaN(y) ? 'Unknown' : y;
-                })))
-                  .sort((a, b) => {
-                    if (a === 'Unknown') return 1;
-                    if (b === 'Unknown') return -1;
-                    return (b as number) - (a as number);
-                  })
-                  .map((year) => {
-                    const yearMovies = movies.filter((m) => {
-                      const y = new Date(m.date).getFullYear();
-                      return isNaN(y) ? year === 'Unknown' : y === year;
-                    });
-                    const isCollapsed = collapsedYears.includes(year as number);
+                {years.length === 0 ? (
+                  <div className="bg-[#1C1C1C]/50 border border-[#262626] rounded-[24px] p-8 text-center space-y-3">
+                    <p className="text-3xl">{meta.icon}</p>
+                    <p className="text-sm font-serif text-[#F5F2EB]">
+                      {subFilter === 'All'
+                        ? `No ${meta.itemPlural} added yet.`
+                        : `No ${subFilter.toLowerCase()} ${meta.itemPlural} yet.`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setIsAdding(true)}
+                      className="bg-[#262626] border border-[#383838] hover:bg-[#303030] text-[#E6C687] px-4 py-2 rounded-[14px] text-xs font-medium cursor-pointer transition-all"
+                    >
+                      {meta.addButtonLabel}
+                    </button>
+                  </div>
+                ) : (
+                  years.map((year) => {
+                    const yearEntries = filteredEntries.filter((e) => getEntryYear(e) === year);
+                    const isCollapsed = collapsedYears.includes(`${activeCategory}-${year}`);
 
                     return (
-                      <div key={year} className="space-y-4 bg-[#1C1C1C]/40 border border-[#262626] p-4 rounded-[22px]">
-                        {/* Collapsible Year Header */}
+                      <div
+                        key={String(year)}
+                        className="space-y-4 bg-[#1C1C1C]/40 border border-[#262626] p-4 rounded-[22px]"
+                      >
                         <div
                           onClick={() => toggleYearCollapse(year)}
                           className="flex justify-between items-center cursor-pointer select-none group"
                         >
                           <span className="text-xs font-serif font-medium text-[#E6C687] tracking-wider uppercase">
-                            {year} ({yearMovies.length} memories)
+                            {year} ({yearEntries.length} {meta.itemPlural})
                           </span>
                           <span className="text-xs text-[#8A8780] group-hover:text-[#F5F2EB] transition-colors">
                             {isCollapsed ? 'Expand ▼' : 'Collapse ▲'}
@@ -304,374 +365,86 @@ export default function Home() {
                         </div>
 
                         {!isCollapsed && (
-                          <div className="relative pl-6 space-y-6 pt-2 before:absolute before:left-[11px] before:top-4 before:bottom-2 before:w-[2px] before:bg-[#282828]">
-                            {yearMovies.map((movie) => (
-                              <div
-                                key={movie.id}
-                                onClick={() => setSelectedMovie(movie)}
-                                className="relative group cursor-pointer"
-                              >
-                                <div className="absolute -left-[23px] top-1 w-6 h-6 rounded-full bg-[#1C1C1C] border border-[#383838] flex items-center justify-center text-[10px] shadow-sm group-hover:border-[#E6C687] transition-colors">
-                                  ❤️
-                                </div>
+                          <div className="relative pl-6 space-y-5 pt-2 before:absolute before:left-[11px] before:top-4 before:bottom-2 before:w-[2px] before:bg-[#282828]">
+                            {yearEntries.map((entry) => {
+                              const subtitle = getEntrySubtitle(entry);
+                              return (
+                                <div
+                                  key={entry.id}
+                                  onClick={() => setSelectedEntry(entry)}
+                                  className="relative group cursor-pointer"
+                                >
+                                  <div className="absolute -left-[23px] top-1 w-6 h-6 rounded-full bg-[#1C1C1C] border border-[#383838] flex items-center justify-center text-[10px] shadow-sm group-hover:border-[#E6C687] transition-colors">
+                                    {meta.icon}
+                                  </div>
 
-                                <div className="bg-[#1C1C1C]/80 backdrop-blur-sm border border-[#282828]/70 p-4 rounded-[20px] group-hover:border-[#E6C687]/40 group-hover:bg-[#1C1C1C] group-hover:shadow-md transition-all transform group-hover:scale-[1.01]">
-                                  <div className="flex justify-between items-start">
-                                    <div>
-                                      <span className="text-[11px] font-medium text-[#E6C687] tracking-wider">{formatHumanDate(movie.date)}</span>
-                                      <h3 className="font-serif font-normal text-lg text-[#F5F2EB] mt-0.5">{movie.name}</h3>
-                                      <p className="text-xs text-[#8A8780] font-sans mt-0.5 flex items-center gap-1">
-                                        <span>📍</span> {movie.theatre}
-                                      </p>
+                                  <div className="bg-[#1C1C1C]/80 backdrop-blur-sm border border-[#282828]/70 p-4 rounded-[20px] group-hover:border-[#E6C687]/40 group-hover:bg-[#1C1C1C] group-hover:shadow-md transition-all transform group-hover:scale-[1.01]">
+                                    <div className="flex justify-between items-start gap-2">
+                                      <div className="min-w-0">
+                                        <span className="text-[11px] font-medium text-[#E6C687] tracking-wider">
+                                          {formatHumanDate(entry.date)}
+                                        </span>
+                                        <h3 className="font-serif font-normal text-lg text-[#F5F2EB] mt-0.5 break-words">
+                                          {entry.name}
+                                        </h3>
+                                        {subtitle && (
+                                          <p className="text-xs text-[#8A8780] font-sans mt-0.5">
+                                            {subtitle}
+                                          </p>
+                                        )}
+                                      </div>
+                                      {entry.rating && (
+                                        <span className="text-[#E6C687] text-xs font-semibold shrink-0">
+                                          {entry.rating}
+                                        </span>
+                                      )}
                                     </div>
-                                    <span className="text-[#E6C687] text-xs font-semibold">{movie.rating}</span>
                                   </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
                     );
-                  })}
+                  })
+                )}
               </div>
             </div>
           ) : (
-            /* Milestones & Clickable Year-Wise Statistics View */
-            <div className="space-y-6 animate-fadeIn">
-              {Array.from(new Set(movies.map((m) => {
-                  const y = new Date(m.date).getFullYear();
-                  return isNaN(y) ? 'Unknown' : y;
-                })))
-                .sort((a, b) => {
-                    if (a === 'Unknown') return 1;
-                    if (b === 'Unknown') return -1;
-                    return (b as number) - (a as number);
-                })
-                .map((year) => {
-                  const yearMovies = movies.filter((m) => {
-                      const y = new Date(m.date).getFullYear();
-                      return isNaN(y) ? year === 'Unknown' : y === year;
-                  });
-                  const yearTotal = yearMovies.length;
-                  const isExpanded = expandedYearStats === (year as number);
-
-                  let yearAvgRating = '5.0';
-                  if (yearTotal > 0) {
-                    const sum = yearMovies.reduce((acc, m) => {
-                      const num = parseFloat(m.rating);
-                      return acc + (isNaN(num) ? 5.0 : num);
-                    }, 0);
-                    yearAvgRating = (sum / yearTotal).toFixed(1);
-                  }
-
-                  return (
-                    <div key={year} className="space-y-3">
-                      <div className="flex items-center gap-3">
-                        <h2 className="text-sm font-serif font-normal text-[#E6C687] tracking-wider">{year} Wrapped</h2>
-                        <div className="h-[1px] bg-[#2A2A2A] flex-1"></div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <div
-                          onClick={() => setExpandedYearStats(isExpanded ? null : year)}
-                          className="bg-[#1C1C1C]/80 border border-[#2D2D2D]/80 hover:border-[#E6C687]/40 p-4 rounded-[22px] shadow-sm space-y-1 cursor-pointer transition-all"
-                        >
-                          <p className="text-[10px] uppercase tracking-widest text-[#8A8780] font-medium flex justify-between items-center">
-                            <span>🎬 Movies in {year}</span>
-                            <span className="text-xs">{isExpanded ? '▲' : '▼'}</span>
-                          </p>
-                          <p className="text-xl font-serif font-normal text-[#F5F2EB] mt-1">{yearTotal} memories</p>
-                        </div>
-
-                        <div className="bg-[#1C1C1C]/80 border border-[#2D2D2D]/80 p-4 rounded-[22px] shadow-sm space-y-1">
-                          <p className="text-[10px] uppercase tracking-widest text-[#8A8780] font-medium">⭐ {year} Avg Rating</p>
-                          <p className="text-xl font-serif font-normal text-[#E6C687] mt-1">{yearAvgRating} ⭐</p>
-                        </div>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="bg-[#181818] border border-[#2D2D2D] rounded-[20px] p-4 space-y-2 animate-fadeIn">
-                          <p className="text-[11px] text-[#8A8780] uppercase tracking-wider font-semibold mb-2">Movie List ({year}):</p>
-                          {yearMovies.map((movie) => (
-                            <div
-                              key={movie.id}
-                              onClick={() => setSelectedMovie(movie)}
-                              className="flex justify-between items-center py-2 px-3 rounded-[12px] bg-[#222222]/60 hover:bg-[#282828] cursor-pointer transition-colors"
-                            >
-                              <span className="text-sm font-serif text-[#F5F2EB]">{movie.name}</span>
-                              <span className="text-xs text-[#E6C687]">{movie.rating}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-              {/* All-Time Totals */}
-              <div className="pt-2">
-                <div className="flex items-center gap-3 mb-3">
-                  <h2 className="text-sm font-serif font-normal text-[#F5F2EB] tracking-wider">All-Time Totals</h2>
-                  <div className="h-[1px] bg-[#2A2A2A] flex-1"></div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-[#1C1C1C]/80 border border-[#2D2D2D]/80 p-4 rounded-[22px] shadow-sm space-y-1">
-                    <p className="text-[10px] uppercase tracking-widest text-[#8A8780] font-medium">✨ Since First Movie</p>
-                    <p className="text-lg font-serif font-normal text-[#E6C687] mt-1">{daysSinceFirst} Days</p>
-                  </div>
-                  <div className="bg-[#1C1C1C]/80 border border-[#2D2D2D]/80 p-4 rounded-[22px] shadow-sm space-y-1">
-                    <p className="text-[10px] uppercase tracking-widest text-[#8A8780] font-medium">⭐ Overall Average</p>
-                    <p className="text-lg font-serif font-normal text-[#F5F2EB] mt-1">{averageRating} ⭐</p>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <StatsView
+              key={activeCategory}
+              category={activeCategory}
+              entries={categoryEntries}
+              onSelectEntry={setSelectedEntry}
+            />
           )}
         </div>
       ) : isAdding ? (
-        /* Add Movie Form View */
-        <div className="space-y-4 animate-slideUp relative z-10">
-          <button
-            onClick={() => setIsAdding(false)}
-            className="bg-[#1C1C1C] border border-[#2D2D2D] text-[#A8A59F] px-4 py-2 rounded-[16px] text-xs font-medium hover:bg-[#252525] transition-all cursor-pointer"
-          >
-            ← Cancel
-          </button>
-
-          <form onSubmit={handleAddMovie} className="bg-[#1C1C1C]/90 backdrop-blur-md border border-[#2D2D2D] p-6 rounded-[24px] space-y-4 shadow-xl">
-            <h2 className="text-xl font-serif font-normal text-[#F5F2EB] mb-1">Add New Movie Date</h2>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Movie Name</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Leo"
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors color-scheme-dark"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Theatre</label>
-              <input
-                type="text"
-                value={theatre}
-                onChange={(e) => setTheatre(e.target.value)}
-                placeholder="e.g., BSR Mall"
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors"
-                list="theatre-options"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Rating</label>
-              <select
-                value={rating}
-                onChange={(e) => setRating(e.target.value)}
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors cursor-pointer"
-              >
-                <option value="5.0 ⭐">5.0 ⭐</option>
-                <option value="4.9 ⭐">4.9 ⭐</option>
-                <option value="4.8 ⭐">4.8 ⭐</option>
-                <option value="4.7 ⭐">4.7 ⭐</option>
-                <option value="4.6 ⭐">4.6 ⭐</option>
-                <option value="4.5 ⭐">4.5 ⭐</option>
-                <option value="4.0 ⭐">4.0 ⭐</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">One Memory</label>
-              <textarea
-                value={memory}
-                onChange={(e) => setMemory(e.target.value)}
-                placeholder="Write a special note about this movie date..."
-                rows={3}
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none resize-none transition-colors"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={uploading}
-              className="w-full bg-[#F5F2EB] hover:bg-white text-[#141414] font-semibold p-3.5 rounded-[16px] transition-all transform hover:scale-[1.01] shadow-lg mt-2 cursor-pointer disabled:opacity-50 text-sm"
-            >
-              {uploading ? 'Saving memory...' : 'Save Movie Memory ❤️'}
-            </button>
-          </form>
-        </div>
-      ) : editingMovie ? (
-        /* Edit Movie Form View with Delete Button */
-        <div className="space-y-4 animate-slideUp relative z-10">
-          <div className="flex justify-between items-center">
-            <button
-              onClick={() => setEditingMovie(null)}
-              className="bg-[#1C1C1C] border border-[#2D2D2D] text-[#A8A59F] px-4 py-2 rounded-[16px] text-xs font-medium hover:bg-[#252525] transition-all cursor-pointer"
-            >
-              ← Cancel
-            </button>
-
-            <button
-              onClick={() => handleDeleteMovie(editingMovie.id)}
-              className="bg-[#D94F4F]/10 border border-[#D94F4F]/30 text-[#D94F4F] px-4 py-2 rounded-[16px] text-xs font-medium hover:bg-[#D94F4F]/20 transition-all cursor-pointer flex items-center gap-1"
-            >
-              <span>🗑️</span> Delete Memory
-            </button>
-          </div>
-
-          <form onSubmit={handleUpdateMovie} className="bg-[#1C1C1C]/90 backdrop-blur-md border border-[#2D2D2D] p-6 rounded-[24px] space-y-4 shadow-xl">
-            <h2 className="text-xl font-serif font-normal text-[#F5F2EB] mb-1">Edit Movie Memory</h2>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Movie Name</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors color-scheme-dark"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Theatre</label>
-              <input
-                type="text"
-                value={theatre}
-                onChange={(e) => setTheatre(e.target.value)}
-                required
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors"
-                list="theatre-options"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">Rating</label>
-              <select
-                value={rating}
-                onChange={(e) => setRating(e.target.value)}
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none transition-colors cursor-pointer"
-              >
-                <option value="5.0 ⭐">5.0 ⭐</option>
-                <option value="4.9 ⭐">4.9 ⭐</option>
-                <option value="4.8 ⭐">4.8 ⭐</option>
-                <option value="4.7 ⭐">4.7 ⭐</option>
-                <option value="4.6 ⭐">4.6 ⭐</option>
-                <option value="4.5 ⭐">4.5 ⭐</option>
-                <option value="4.0 ⭐">4.0 ⭐</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#8A8780] mb-1">One Memory</label>
-              <textarea
-                value={memory}
-                onChange={(e) => setMemory(e.target.value)}
-                rows={3}
-                className="w-full bg-[#141414] border border-[#2D2D2D] p-3 rounded-[16px] text-sm text-[#F5F2EB] focus:border-[#E6C687] outline-none resize-none transition-colors"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={uploading}
-              className="w-full bg-[#F5F2EB] hover:bg-white text-[#141414] font-semibold p-3.5 rounded-[16px] transition-all transform hover:scale-[1.01] shadow-lg mt-2 cursor-pointer disabled:opacity-50 text-sm"
-            >
-              {uploading ? 'Updating memory...' : 'Save Changes ❤️'}
-            </button>
-          </form>
-        </div>
-      ) : (
-        /* Emotional Movie Details View with Safe Optional Chaining for TypeScript */
-        <div className="space-y-5 animate-slideUp relative z-10">
-
-          {selectedMovie?.media_url && (
-            <div className="absolute inset-0 -mx-6 -mt-6 h-96 overflow-hidden pointer-events-none opacity-20 filter blur-3xl z-0">
-              <img src={selectedMovie.media_url} alt="" className="w-full h-full object-cover" />
-            </div>
-          )}
-
-          <div className="relative z-10 space-y-5">
-            <div className="flex justify-between items-center">
-              <button
-                onClick={() => setSelectedMovie(null)}
-                className="bg-[#1C1C1C]/90 backdrop-blur-md border border-[#2D2D2D] text-[#A8A59F] px-4 py-2 rounded-[16px] text-xs font-medium hover:bg-[#252525] transition-all cursor-pointer shadow-sm"
-              >
-                ← Back to Timeline
-              </button>
-
-              <button
-                onClick={() => selectedMovie && startEditing(selectedMovie)}
-                className="bg-[#262626] border border-[#383838] text-[#E6C687] px-4 py-2 rounded-[16px] text-xs font-medium hover:bg-[#303030] transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
-              >
-                <span>✏️</span> Edit Memory
-              </button>
-            </div>
-
-            <div className="bg-[#1C1C1C]/85 backdrop-blur-xl border border-[#2D2D2D] p-7 rounded-[28px] space-y-6 shadow-2xl">
-
-              <div className="space-y-2">
-                <span className="text-[#E6C687] text-sm tracking-widest">{selectedMovie?.rating}</span>
-                <h2 className="text-3xl font-serif font-normal text-[#F5F2EB]">{selectedMovie?.name}</h2>
-                <p className="text-xs text-[#8A8780] font-sans">📅 {formatHumanDate(selectedMovie?.date || '')} • 📍 {selectedMovie?.theatre}</p>
-              </div>
-
-              <div className="border-t border-[#2A2A2A]"></div>
-
-              <div className="space-y-2">
-                <h3 className="text-[10px] text-[#A8A59F] uppercase tracking-widest font-semibold font-sans">The Memory</h3>
-                <p className="text-base font-serif text-[#F5F2EB] leading-relaxed italic">&ldquo;{selectedMovie?.memory}&rdquo;</p>
-              </div>
-
-              {selectedMovie?.media_url && (
-                <div className="mt-4 rounded-[20px] overflow-hidden border border-[#2D2D2D]/60 shadow-lg relative group">
-                  <img src={selectedMovie.media_url} alt="Movie Memory" className="w-full object-cover transition-transform duration-500 group-hover:scale-105" />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-4">
-                    <p className="text-[#F5F2EB] text-xs font-serif italic">Our special moment ✨</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reusable DataList for Theatre Suggestions */}
-      <datalist id="theatre-options">
-        {Array.from(new Set(movies.map((m) => m.theatre)))
-          .filter((t) => t && t.trim() !== '')
-          .map((t) => (
-            <option key={t} value={t} />
-          ))}
-      </datalist>
-
+        <EntryForm
+          category={activeCategory}
+          existingEntries={categoryEntries}
+          saving={saving}
+          onCancel={() => setIsAdding(false)}
+          onSubmit={handleAddSubmit}
+        />
+      ) : editingEntry ? (
+        <EntryForm
+          category={editingEntry.category}
+          initialEntry={editingEntry}
+          existingEntries={store[editingEntry.category]}
+          saving={saving}
+          onCancel={() => setEditingEntry(null)}
+          onSubmit={handleUpdateSubmit}
+          onDelete={handleDelete}
+        />
+      ) : selectedEntry ? (
+        <EntryDetail
+          entry={selectedEntry}
+          onBack={() => setSelectedEntry(null)}
+          onEdit={(entry) => setEditingEntry(entry)}
+        />
+      ) : null}
     </main>
   );
 }
