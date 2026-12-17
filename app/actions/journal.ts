@@ -200,19 +200,19 @@ export async function getAllJournalEntries(): Promise<JournalStore> {
     const doc = await getDoc();
 
     const results = await Promise.all(
-      CATEGORY_ORDER.map(async (category) => {
+      CATEGORY_ORDER.map(async (category): Promise<[CategoryId, JournalEntry[]]> => {
         try {
           const sheet = findExistingSheet(doc, category);
-          if (!sheet) return [category, []] as const;
+          if (!sheet) return [category, []];
 
           const rows = await sheet.getRows();
           const entries = rows
             .map((row) => SHEET_SPECS[category].fromRow(row))
             .filter((entry) => !isNaN(entry.id) && entry.name.trim() !== '');
-          return [category, entries] as const;
+          return [category, entries];
         } catch (err) {
           console.error(`Failed to fetch ${category}`, err);
-          return [category, []] as const;
+          return [category, []];
         }
       })
     );
